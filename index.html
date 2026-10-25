@@ -1,4 +1,4 @@
-<!-- Aero Tools Minimal V4 verified 20260801-1719 -->
+<!-- Aero Tools Minimal V4 · iframe 版本號由 HEAD 請求自動取得 -->
 <!DOCTYPE html>
 <html lang="zh-TW">
 <head>
@@ -481,8 +481,8 @@
   <div class="content">
     <div class="frame-card">
       <div class="iframe-wrap">
-        <iframe id="frame-pnl" class="active" src="pnl.html?v=20260801-1719"></iframe>
-        <iframe id="frame-dashboard" src="flight-analytics.html?v=20260801-1719"></iframe>
+        <iframe id="frame-pnl" class="active"></iframe>
+        <iframe id="frame-dashboard"></iframe>
       </div>
     </div>
   </div>
@@ -515,6 +515,18 @@
 </div>
 
 <script>
+const FRAMES = { 'frame-pnl': 'pnl.html', 'frame-dashboard': 'flight-analytics.html' };
+async function fileVer(url){
+  try{
+    const r = await fetch(url, { method:'HEAD', cache:'no-cache' });
+    const v = r.headers.get('etag') || r.headers.get('last-modified');
+    return v ? v.replace(/\W/g,'') : Date.now();
+  }catch(e){ return Date.now(); }
+}
+Object.entries(FRAMES).forEach(async ([id, url]) => {
+  document.getElementById(id).src = url + '?v=' + await fileVer(url);
+});
+
 const meta = {
   pnl:       { icon: 'PNL', name: 'PNL Parser',   sub: '旅客名單電報解析工具' },
   dashboard: { icon: 'DATA', name: '航線儀表板',   sub: '月度航班統計視覺化報表' }
