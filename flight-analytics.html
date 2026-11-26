@@ -682,6 +682,12 @@ button.btn-secondary:hover { background: var(--surface2); }
     <div id="flight-filter-chips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
   </div>
 
+  <!-- 無法解析的資料 -->
+  <details id="parse-warn" style="display:none;padding:10px 32px;background:#fff8e1;border-bottom:1px solid #f0b429;font-size:12px;color:#8a5f00">
+    <summary id="parse-warn-sum" style="cursor:pointer;font-weight:600"></summary>
+    <div id="parse-warn-list" style="max-height:180px;overflow:auto;margin-top:6px;line-height:1.7;white-space:pre-line"></div>
+  </details>
+
   <!-- Month bar (compare mode only) -->
   <div id="month-bar">
     <div class="month-bar-label">選擇月份</div>
@@ -722,8 +728,8 @@ button.btn-secondary:hover { background: var(--surface2); }
         <div id="anomaly-list-total" style="font-size:12px"></div>
       </div>
       <div class="card" style="margin-bottom:14px">
-        <div class="card-title">資料品質</div><div class="card-sub">✓ 無缺漏 ・ ⚠ 1–2 筆「有排班但無實際起飛時間」 ・ ✕ ≥3 筆；缺漏的班次不計入準點統計</div>
-        <table class="dt"><thead><tr><th>航班</th><th>有載客日數</th><th>取消</th><th>停航／未排班</th><th>無實際起飛時間</th><th>可信度</th></tr></thead><tbody id="quality-tbody"></tbody></table>
+        <div class="card-title">資料品質</div><div class="card-sub">✓ 無缺漏 ・ ⚠ 1–2 筆「有排班但無有效起飛時間」 ・ ✕ ≥3 筆；缺漏的班次不計入準點統計</div>
+        <table class="dt"><thead><tr><th>航班</th><th>有載客日數</th><th>取消</th><th>停航／未排班</th><th>無有效起飛時間</th><th>可信度</th></tr></thead><tbody id="quality-tbody"></tbody></table>
       </div>
       <div class="chart-grid-2">
         <div class="card"><div class="card-title">各航班月份佔比</div><div class="card-sub">旅客人數分佈</div><canvas id="ch-pie" height="200"></canvas></div>
@@ -937,8 +943,9 @@ async function fbSubmit(){
   if(!desc){ msgEl.textContent='請輸入內容'; msgEl.style.color='var(--red)'; return; }
   msgEl.textContent='送出中...'; msgEl.style.color='var(--text-3)';
   try{
-    await fetch(FEEDBACK_ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
+    const res=await fetch(FEEDBACK_ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
       body:JSON.stringify({type,description:desc,contact,rating:fbRating||null,page:location.href})});
+    if(!res.ok) throw new Error('HTTP '+res.status);
     msgEl.textContent='已送出，謝謝回報！'; msgEl.style.color='var(--green)';
     document.getElementById('fb-desc').value=''; document.getElementById('fb-contact').value='';
     fbRating=0; fbHighlight(0); document.getElementById('fb-star-hint').textContent='';
@@ -991,7 +998,7 @@ function mkLegend(cid, chart, keys) {
   const el = document.getElementById(cid); if (!el) return; el.innerHTML = '';
   keys.forEach((k,i) => {
     const item = document.createElement('div'); item.className = 'legend-item';
-    item.innerHTML = `<div class="legend-dot" style="background:${FLIGHTS[k].color}"></div>${FLIGHTS[k].label}`;
+    item.innerHTML = `<div class="legend-dot" style="background:${FLIGHTS[k].color}"></div>${esc(FLIGHTS[k].label)}`;
     item.addEventListener('click', () => { const m = chart.getDatasetMeta(i); m.hidden = !m.hidden; item.style.opacity = m.hidden ? '.35' : '1'; chart.update(); });
     el.appendChild(item);
   });
@@ -1013,10 +1020,15 @@ function yearColor(y, years) { return YEAR_COLORS[years.indexOf(y) % YEAR_COLORS
 function timeStr(v) {
   if (v == null) return null;
   if (v instanceof Date) return `${String(v.getHours()).padStart(2,'0')}:${String(v.getMinutes()).padStart(2,'0')}`;
-  if (typeof v === 'number') { const m=Math.round(v*1440); return `${String(Math.floor(m/60)%24).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`; }
+  if (typeof v === 'number') { if (v<0 || (v>=1 && Number.isInteger(v))) return String(v); /* 905 之類的整數不是時間 */ const m=Math.round(v*1440); return `${String(Math.floor(m/60)%24).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`; }
   if (typeof v === 'string') { const s=v.trim(); return s||null; }
   return null;
 }
+function parseHM(s) {
+  const m=/^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s||''); if(!m) return null;
+  const h=+m[1], mi=+m[2]; return (h<24&&mi<60) ? h*60+mi : null;
+}
+function esc(v) { return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function toDateLabel(v) {
   if (!v) return null; let d;
   if (v instanceof Date) d = v;
@@ -1113,9 +1125,12 @@ function parseFlightSheet(ws) {
     const dateStr = toDateLabel(rr[0])||toDateLabel(sr[0]);
     const yearVal = toDateYear(rr[0])||toDateYear(sr[0]);
     if (!dateStr||dateStr.includes('合')) continue;
-    const paxRaw = (rr[11]!=null&&rr[11]!=='')?parseFloat(rr[11]):0;
+    const paxStr = rr[11]!=null?String(rr[11]).trim():'';
+    const paxNum = (paxStr===''||paxStr.toUpperCase()==='CNL')?0:Number(paxStr);
+    const paxErr = !Number.isFinite(paxNum);
+    const paxRaw = paxErr?0:paxNum;
     const lfRaw  = Math.round((parseFloat(rr[18])||0)*1000)/10;
-    const pax    = (paxRaw===0&&lfRaw===0)?null:paxRaw;
+    const pax    = (paxErr||(paxRaw===0&&lfRaw===0))?null:paxRaw;
     const remark = rr[29]?String(rr[29]).trim():'';
     const schedStr=timeStr(rr[1]);
     const aRaw=rr[2]; const aStr=aRaw!=null?String(aRaw).trim().toUpperCase():'';
@@ -1125,15 +1140,21 @@ function parseFlightSheet(ws) {
     else {
       actual=timeStr(aRaw)||'—';
       if (schedStr&&actual!=='—'){
-        const [sh,sm]=schedStr.split(':').map(Number);const [ah,am]=actual.split(':').map(Number);
-        if(!isNaN(sh)&&!isNaN(ah)) {
-          delayMin=(ah*60+am)-(sh*60+sm);
+        const sMin=parseHM(schedStr), aMin=parseHM(actual);
+        if(sMin!=null&&aMin!=null) {
+          delayMin=aMin-sMin;
           if(delayMin<-720) delayMin+=1440;      // 跨午夜延誤
           else if(delayMin>720) delayMin-=1440;  // 跨午夜提早
         }
       }
     }
-    out.push({date:dateStr,year:yearVal,pax,lf:lfRaw,upgrade:parseFloat(rr[28])||0,remark,sched:schedStr||'',actual,delayMin,cancelled});
+    const errs=[];
+    if(paxErr) errs.push(`載客數「${paxStr}」`);
+    if(schedStr&&parseHM(schedStr)==null) errs.push(`計畫起飛「${schedStr}」`);
+    const actErr=!cancelled&&actual!=='—'&&parseHM(actual)==null;
+    if(actErr) errs.push(`實際起飛「${actual}」`);
+    const timeErr=!cancelled&&(actErr||(!!schedStr&&parseHM(schedStr)==null));
+    out.push({date:dateStr,year:yearVal,pax,lf:lfRaw,upgrade:parseFloat(rr[28])||0,remark,sched:schedStr||'',actual,delayMin,cancelled,paxErr,timeErr,errs});
   }
   return out;
 }
@@ -1334,12 +1355,22 @@ function readXLS(file){
   });
 }
 
+function renderParseWarn(mode) {
+  const sets = mode==='single' ? [['',singleData]]
+    : Object.entries(compareData).flatMap(([m,ys])=>Object.entries(ys).map(([y,d])=>[`${m}${y} `,d]));
+  const list = sets.flatMap(([tag,d])=>Object.entries(d.flightData).flatMap(([f,rs])=>rs.flatMap(r=>(r.errs||[]).map(e=>`${tag}${f} ${r.date} ${e}`))));
+  document.getElementById('parse-warn').style.display = list.length ? 'block' : 'none';
+  document.getElementById('parse-warn-sum').textContent = `⚠ ${list.length} 個欄位無法解析，已視為缺漏（相關合計可能偏低，點此查看）`;
+  document.getElementById('parse-warn-list').textContent = list.join('\n');
+}
+
 // ═══════════════════════════════════════════
 //  LAUNCH APP
 // ═══════════════════════════════════════════
 function launchApp(mode, data, fname) {
   currentMode = mode;
   singleData  = data;
+  renderParseWarn(mode);
 
   // Header mode buttons
   document.getElementById('hdr-btn-single').classList.toggle('active', mode==='single');
@@ -1516,7 +1547,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
     return `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="font-family:var(--mono)">${dates[i]}</span><span>${rawOv[i].toLocaleString()} 人</span><span style="color:${c}">${dir}（Z=${zOv[i].toFixed(1)}）</span></div>`;
   }).join('') : '<div style="color:var(--text-3)">本月無顯著異常日</div>';
   const qb=document.getElementById('quality-tbody');
-  if(qb) qb.innerHTML=FK.map(f=>{const rs=flightData[f];const days=rs.filter(r=>r.pax!=null).length;const cnl=rs.filter(r=>r.cancelled).length;const idle=rs.filter(r=>r.pax==null&&!r.cancelled).length;const noAct=rs.filter(r=>r.sched&&!r.cancelled&&r.actual==='—').length;const g=noAct===0?'✓':noAct<=2?'⚠':'✕';return `<tr><td><span class="badge" style="background:${FC[f]}22;color:${FC[f]}">${f}</span></td><td style="font-family:var(--mono)">${days}</td><td style="font-family:var(--mono)">${cnl}</td><td style="font-family:var(--mono)">${idle}</td><td style="font-family:var(--mono)">${noAct}</td><td>${g}</td></tr>`;}).join('');
+  if(qb) qb.innerHTML=FK.map(f=>{const rs=flightData[f];const days=rs.filter(r=>r.pax!=null).length;const cnl=rs.filter(r=>r.cancelled).length;const idle=rs.filter(r=>r.pax==null&&!r.cancelled&&!r.paxErr).length;const noAct=rs.filter(r=>r.sched&&!r.cancelled&&(r.actual==='—'||r.timeErr)).length;const g=noAct===0?'✓':noAct<=2?'⚠':'✕';return `<tr><td><span class="badge" style="background:${FC[f]}22;color:${FC[f]}">${f}</span></td><td style="font-family:var(--mono)">${days}</td><td style="font-family:var(--mono)">${cnl}</td><td style="font-family:var(--mono)">${idle}</td><td style="font-family:var(--mono)">${noAct}</td><td>${g}</td></tr>`;}).join('');
   mk('ch-pie','doughnut',{labels:FK.map(f=>FLIGHTS[f].label),datasets:[{data:FK.map(f=>flightData[f].reduce((s,r)=>s+(r.pax||0),0)),backgroundColor:FK.map(f=>FLIGHTS[f].color),borderColor:'#fff',borderWidth:3,hoverOffset:8}]},pieOpts);
   mk('ch-upg-pie','doughnut',{labels:FK.map(f=>FLIGHTS[f].label),datasets:[{data:FK.map(f=>upgradeRecords.filter(r=>r.flight===f).length),backgroundColor:FK.map(f=>FLIGHTS[f].color),borderColor:'#fff',borderWidth:3,hoverOffset:8}]},pieOpts);
 
@@ -1525,7 +1556,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   mkLegend('leg-pax',paxCh,FK);
   // Register ch-pax for MA
   MA_CHARTS['ch-pax'] = FK.map(f=>({label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:dates.map(d=>paxOf(f,d))}));
-  document.getElementById('grid-s-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${FLIGHTS[f].label}</div><div class="card-sub">${PAX_SUB[f]||'每日趨勢'}</div><canvas id="ch-s-${f.toLowerCase()}" height="130"></canvas><div id="anom-${f.toLowerCase()}" style="font-size:11px;color:var(--text-3);margin-top:6px;line-height:1.6"></div></div>`).join('');
+  document.getElementById('grid-s-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)}</div><div class="card-sub">${PAX_SUB[f]||'每日趨勢'}</div><canvas id="ch-s-${f.toLowerCase()}" height="130"></canvas><div id="anom-${f.toLowerCase()}" style="font-size:11px;color:var(--text-3);margin-top:6px;line-height:1.6"></div></div>`).join('');
   FK.forEach(f=>{
     const id=f.toLowerCase();
     const rawD=dates.map(d=>paxOf(f,d));
@@ -1559,7 +1590,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   upgradeRecords.forEach(r=>{
     const c=FC[r.flight]||'#7a8499'; const tr=document.createElement('tr');
     if(r.fee>0) totalFee+=r.fee;
-    tr.innerHTML=`<td><span style="font-family:var(--mono);font-size:12px">${r.date}</span></td><td><span class="badge" style="background:${c}22;color:${c}">${r.flight}</span></td><td style="color:var(--text-3)">${r.route||'—'}</td><td style="font-family:var(--mono);font-size:12px">${r.from}</td><td style="font-family:var(--mono);font-size:12px;color:var(--blue)">${r.to}</td><td style="font-family:var(--mono);font-size:12px">${r.fee>0?r.fee.toLocaleString():'—'}</td>`;
+    tr.innerHTML=`<td><span style="font-family:var(--mono);font-size:12px">${r.date}</span></td><td><span class="badge" style="background:${c}22;color:${c}">${esc(r.flight)}</span></td><td style="color:var(--text-3)">${esc(r.route||'—')}</td><td style="font-family:var(--mono);font-size:12px">${esc(r.from)}</td><td style="font-family:var(--mono);font-size:12px;color:var(--blue)">${esc(r.to)}</td><td style="font-family:var(--mono);font-size:12px">${r.fee>0?r.fee.toLocaleString():'—'}</td>`;
     ugTbody.appendChild(tr);
   });
   const ue=document.getElementById('upg-eff-tbody');
@@ -1703,14 +1734,15 @@ function renderDelayTable(filter) {
     let chip;
     if(r.cancelled)         chip=`<span class="dchip" style="background:#e0e8f055;color:#9ab0c8">取消</span>`;
     else if(r.actual==='—') chip=`<span class="dchip" style="background:#e0e8f033;color:#b0bfce">未排班</span>`;
+    else if(r.timeErr)      chip=`<span class="dchip" style="background:#fff8e1;color:#8a5f00">⚠ 格式錯誤</span>`;
     else if(r.delayMin==null)chip=`<span style="color:var(--text-3);font-size:12px">—</span>`;
     else if(isLate30)       chip=`<span class="dchip" style="background:#ef444418;color:#ef4444;border:1px solid #ef444466">+${r.delayMin} 分</span>`;
     else if(isLate)         chip=`<span class="dchip" style="background:#f0b42918;color:#c8880a">+${r.delayMin} 分</span>`;
     else if(r.delayMin<0)   chip=`<span class="dchip" style="background:#2e7ec715;color:#2e7ec7">${r.delayMin} 分</span>`;
     else                    chip=`<span class="dchip" style="background:#2e7ec715;color:#2e7ec7">準點</span>`;
-    const rem=r.remark?`<span style="background:#f0b42912;color:#c8880a;border-radius:4px;padding:2px 8px;font-size:11px">${r.remark}</span>`:`<span style="color:#c5d9ee">—</span>`;
+    const rem=r.remark?`<span style="background:#f0b42912;color:#c8880a;border-radius:4px;padding:2px 8px;font-size:11px">${esc(r.remark)}</span>`:`<span style="color:#c5d9ee">—</span>`;
     const aStyle=isLate30?'color:#ef4444;font-weight:700':(r.cancelled||r.actual==='—'?'color:var(--text-3)':'');
-    tr.innerHTML=`<td><span style="font-family:var(--mono);font-size:12px">${r.date}</span></td><td><span class="badge" style="background:${c}22;color:${c}">${r.flight}</span></td><td><span style="font-family:var(--mono);font-size:13px">${r.sched}</span></td><td><span style="font-family:var(--mono);font-size:13px;${aStyle}">${r.actual}</span></td><td>${chip}</td><td>${rem}</td>`;
+    tr.innerHTML=`<td><span style="font-family:var(--mono);font-size:12px">${r.date}</span></td><td><span class="badge" style="background:${c}22;color:${c}">${esc(r.flight)}</span></td><td><span style="font-family:var(--mono);font-size:13px">${esc(r.sched)}</span></td><td><span style="font-family:var(--mono);font-size:13px;${aStyle}">${esc(r.actual)}</span></td><td>${chip}</td><td>${rem}</td>`;
     tbody.appendChild(tr);
   });
 }
@@ -1779,7 +1811,7 @@ function buildCompareCharts(years, data){
   if(alignOn) data=alignData(years,data);
 
   // ── Pax: per-flight overlays ──
-  document.getElementById('grid-c-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${FLIGHTS[f].label}</div><div class="card-sub" id="sub-${f.toLowerCase()}"></div><div class="year-legend" id="leg-c-${f.toLowerCase()}"></div><canvas id="ch-c-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
+  document.getElementById('grid-c-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)}</div><div class="card-sub" id="sub-${f.toLowerCase()}"></div><div class="year-legend" id="leg-c-${f.toLowerCase()}"></div><canvas id="ch-c-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
   document.getElementById('ctotal-sub').textContent=FK.length+'航班合計';
   FK.forEach(f=>{
     const maxDays=Math.max(...years.map(y=>data[y].flightData[f].length));
@@ -1823,7 +1855,7 @@ function buildCompareCharts(years, data){
   });
 
   // ── LF overlays ──
-  document.getElementById('grid-c-lf').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${FLIGHTS[f].label}</div><div class="year-legend" id="leg-c-lf-${f.toLowerCase()}"></div><canvas id="ch-c-lf-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
+  document.getElementById('grid-c-lf').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)}</div><div class="year-legend" id="leg-c-lf-${f.toLowerCase()}"></div><canvas id="ch-c-lf-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
   FK.forEach(f=>{
     const maxD=Math.max(...years.map(y=>data[y].flightData[f].length));
     const dl=Array.from({length:maxD},(_,i)=>String(i+1));
@@ -1869,7 +1901,7 @@ function buildCompareCharts(years, data){
     div.innerHTML=`<div class="kpi-label">${kpi.label}</div><div class="kpi-years">${years.map((y,i)=>`<div class="kpi-year"><div class="kpi-yr-label">${y}</div><div class="kpi-yr-val" style="color:${kpi.color}">${kpi.fmt(vals[i])}</div></div>`).join('')}</div>${deltaHtml}`;
     dKpiEl.appendChild(div);
   });
-  document.getElementById('grid-c-delay').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${FLIGHTS[f].label} — 每日延誤分鐘</div><div class="card-sub">正值=延誤，負值=提早</div><div class="year-legend" id="leg-c-delay-${f.toLowerCase()}"></div><canvas id="ch-c-delay-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
+  document.getElementById('grid-c-delay').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)} — 每日延誤分鐘</div><div class="card-sub">正值=延誤，負值=提早</div><div class="year-legend" id="leg-c-delay-${f.toLowerCase()}"></div><canvas id="ch-c-delay-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
   FK.forEach(f=>{
     const maxD=Math.max(...years.map(y=>data[y].flightData[f].length));
     const dl=Array.from({length:maxD},(_,i)=>String(i+1));
