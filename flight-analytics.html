@@ -696,7 +696,7 @@ button.btn-secondary:hover { background: var(--surface2); }
 
   <!-- KPI row (single mode) -->
   <div class="kpi-row" id="kpi-row-single">
-    <div class="kpi" style="--kpi-color:var(--blue)"><div class="kpi-label">月總載客</div><div class="kpi-value" id="kpi-total">—</div><div class="kpi-sub">旅客人數</div></div>
+    <div class="kpi" style="--kpi-color:var(--blue)"><div class="kpi-label">月總載客</div><div class="kpi-value" id="kpi-total">—</div><div class="kpi-sub" id="kpi-total-sub">旅客人數</div></div>
     <div class="kpi" style="--kpi-color:var(--orange)"><div class="kpi-label">最高單日</div><div class="kpi-value" id="kpi-peak">—</div><div class="kpi-sub" id="kpi-peak-date">—</div></div>
     <div class="kpi" style="--kpi-color:var(--blue)"><div class="kpi-label">優惠升艙</div><div class="kpi-value" id="kpi-upgrade">—</div><div class="kpi-sub">人次</div></div>
     <div class="kpi" style="--kpi-color:var(--purple)"><div class="kpi-label">平均載客率</div><div class="kpi-value" id="kpi-lf">—</div><div class="kpi-sub" id="kpi-lf-sub">四航班加權</div></div>
@@ -728,8 +728,8 @@ button.btn-secondary:hover { background: var(--surface2); }
         <div id="anomaly-list-total" style="font-size:12px"></div>
       </div>
       <div class="card" style="margin-bottom:14px">
-        <div class="card-title">資料品質</div><div class="card-sub">✓ 無缺漏 ・ ⚠ 1–2 筆「有排班但無有效起飛時間」 ・ ✕ ≥3 筆；缺漏的班次不計入準點統計</div>
-        <table class="dt"><thead><tr><th>航班</th><th>有載客日數</th><th>取消</th><th>停航／未排班</th><th>無有效起飛時間</th><th>可信度</th></tr></thead><tbody id="quality-tbody"></tbody></table>
+        <div class="card-title">資料品質</div><div class="card-sub">✓ 無缺漏 ・ ⚠ 1–2 筆「缺載客數或有效起飛時間」班次 ・ ✕ ≥3 筆；缺漏的班次不計入準點統計；尚未填寫的班次不列入評級</div>
+        <table class="dt"><thead><tr><th>航班</th><th>有載客日數</th><th>取消</th><th>停航／未排班</th><th>無有效起飛時間</th><th>尚未填寫</th><th>可信度</th></tr></thead><tbody id="quality-tbody"></tbody></table>
       </div>
       <div class="chart-grid-2">
         <div class="card"><div class="card-title">各航班月份佔比</div><div class="card-sub">旅客人數分佈</div><canvas id="ch-pie" height="200"></canvas></div>
@@ -1110,7 +1110,7 @@ function rerenderCurrent() {
   else if (currentMode==='compare') {
     if (currentCMonth) selectCompareMonth(currentCMonth);
     else {
-      const months=Object.keys(compareData); const allYears=new Set();
+      const months=Object.keys(compareData).sort((a,b)=>MONTH_MAP[a]-MONTH_MAP[b]); const allYears=new Set();
       months.forEach(m=>Object.keys(compareData[m]).forEach(y=>allYears.add(y)));
       if (allYears.size===1 && months.length>1) selectCompareYearAxis([...allYears][0], months);
     }
@@ -1120,6 +1120,16 @@ function parseFlightSheet(ws) {
   const str = XLSX.utils.sheet_to_json(ws,{header:1,raw:false,dateNF:'yyyy-mm-dd'});
   const raw = XLSX.utils.sheet_to_json(ws,{header:1,raw:true});
   const out = [];
+  // 依第 3 列欄名確認版面，不符就不檢查（避免誤報）
+  const head=((str[2]||[])), label=i=>String(head[i]??'').replace(/\s/g,'');
+  const cabins=a=>['F','C','W','Y'].every((c,k)=>label(a+k).toUpperCase()===c);
+  const SUMS=[
+    {name:'分艙人數',cols:[7,8,9,10],names:['F','C','W','Y'],total:11,totalName:'總載客',ok:cabins(7)&&/總人數|总人数/.test(label(11))},
+    {name:'國籍人數',cols:[20,22,24],names:['大陸','台灣','外籍'],total:11,totalName:'總載客',ok:/大陸|大陆/.test(label(20))&&/台灣|臺灣|台湾/.test(label(22))&&/外籍/.test(label(24))},
+    {name:'分艙座位',cols:[13,14,15,16],names:['F','C','W','Y'],total:17,totalName:'總座位',ok:cabins(13)&&/總座位|总座位/.test(label(17))},
+  ];
+  out.skipped=SUMS.filter(c=>!c.ok).map(c=>c.name);
+  const blank=v=>v==null||String(v).trim()==='';
   for (let i=3; i<str.length; i++) {
     const sr=str[i]; const rr=raw[i]||[];
     const dateStr = toDateLabel(rr[0])||toDateLabel(sr[0]);
@@ -1154,7 +1164,13 @@ function parseFlightSheet(ws) {
     const actErr=!cancelled&&actual!=='—'&&parseHM(actual)==null;
     if(actErr) errs.push(`實際起飛「${actual}」`);
     const timeErr=!cancelled&&(actErr||(!!schedStr&&parseHM(schedStr)==null));
-    out.push({date:dateStr,year:yearVal,pax,lf:lfRaw,upgrade:parseFloat(rr[28])||0,remark,sched:schedStr||'',actual,delayMin,cancelled,paxErr,timeErr,errs});
+    const checks=[];
+    if(!paxErr&&pax>0) SUMS.filter(c=>c.ok).forEach(c=>{
+      if(c.cols.every(k=>blank(rr[k]))){ checks.push({type:'缺漏',text:`缺${c.name}`}); return; }
+      const sum=c.cols.reduce((t,k)=>t+(blank(rr[k])?0:Number(rr[k])),0), total=blank(rr[c.total])?0:Number(rr[c.total]);
+      if(sum!==total) checks.push({type:'填錯',text:`${c.name}合計 ${Number.isFinite(sum)?sum:'非數字'}，${c.totalName} ${blank(rr[c.total])?'空白':rr[c.total]}（${c.cols.map((k,j)=>`${c.names[j]} ${blank(rr[k])?0:rr[k]}`).join('／')}）`});
+    });
+    out.push({checks,date:dateStr,year:yearVal,pax,lf:lfRaw,upgrade:parseFloat(rr[28])||0,remark,sched:schedStr||'',actual,delayMin,cancelled,paxErr,timeErr,errs});
   }
   return out;
 }
@@ -1181,8 +1197,9 @@ function parseSummary(ws) {
   for (let i=2;i<raw.length;i++){
     const r=raw[i]; if(!r||!r[0]) continue;
     const dateStr=toDateLabel(r[0]); if(!dateStr) continue;
-    out.push({date:dateStr,total:parseFloat(r[totalCol])||0});
+    out.push({date:dateStr,total:parseFloat(r[totalCol])||0,row:r});
   }
+  out.head=raw.slice(0,4);
   return out;
 }
 function findSheet(wb,candidates) {
@@ -1195,23 +1212,102 @@ function findSheet(wb,candidates) {
 }
 function parseWorkbook(wb, forCompare=false, flightList=null) {
   const flights=flightList||detectFlights(wb);
-  const flightData={}, delayData=[];
+  const flightData={}, delayData=[], notes=[];
   flights.forEach(({key,sheet})=>{
     const ws=findSheet(wb,[sheet,key]);
-    if(!ws){ flightData[key]=[]; return; }
-    const parsed=parseFlightSheet(ws);
-    flightData[key]=parsed;
-    parsed.forEach(r=>{if(r.sched) delayData.push({flight:key,...r});});
+    if(!ws){ flightData[key]=[]; notes.push({type:'缺漏',text:`找不到 ${key} 分表`,n:1}); return; }
+    flightData[key]=parseFlightSheet(ws);
+    if(flightData[key].skipped.length) notes.push({type:'無法核對',text:`${key} 分表欄位版面不同，未檢查：${flightData[key].skipped.join('、')}`,n:1});
   });
+  if(flightList) detectFlights(wb).filter(f=>!flights.some(x=>x.key===f.key)).forEach(f=>notes.push({type:'缺漏',text:`${f.key} 分表未列入（比較模式以第一個檔案的航班為準）`,n:1}));
   const sumWs=findSheet(wb,['汇总','匯總']); if(!sumWs) throw new Error('找不到「汇总」工作表');
-  const dailyTotal=parseSummary(sumWs);
+  const summary=parseSummary(sumWs);
   const ugWs=findSheet(wb,['優惠升艙統計表','升舱统计']);
-  const upgradeRecords=ugWs?parseUpgradeSheet(ugWs):[];
-  if (forCompare) return {flightData,dailyTotal,upgradeRecords,_flights:flights};
-  const months=[...new Set(dailyTotal.map(d=>d.date.split('/')[0]))];
+  const checked=checkData(flights,flightData,summary,ugWs?parseUpgradeSheet(ugWs):[],!!ugWs);
+  const {dailyTotal,upgradeRecords}=checked, issues=notes.concat(checked.issues);
+  if (forCompare) return {flightData,dailyTotal,upgradeRecords,issues,_flights:flights};
+  flights.forEach(({key})=>flightData[key].forEach(r=>{if(r.sched) delayData.push({flight:key,...r});}));
   const MN=['','一','二','三','四','五','六','七','八','九','十','十一','十二'];
-  const monthLabel=months.map(m=>MN[+m]||m+'月').join('–')+'月';
-  return {flightData,dailyTotal,upgradeRecords,delayData,monthLabel,_flights:flights};
+  const monthLabel=(MN[checked.month]||'—')+'月';
+  return {flightData,dailyTotal,upgradeRecords,issues,delayData,monthLabel,_flights:flights};
+}
+
+// 只保留主要月份、標記尚未填寫與缺漏，並交叉核對 分表／汇总／升艙名單
+function checkData(flights, flightData, summary, upgrades, hasUpgradeSheet) {
+  const issues=[], add=(type,text,n=1)=>issues.push({type,text,n});
+  const ym=r=>`${r.year||''}/${r.date.slice(0,2)}`;
+  const count={}; Object.values(flightData).flat().forEach(r=>{count[ym(r)]=(count[ym(r)]||0)+1;});
+  const main=Object.keys(count).sort((a,b)=>count[b]-count[a])[0]||'', mm=main.slice(-2);
+  const hasData=r=>r.pax!=null||r.paxErr||(r.actual!=='—'&&!r.cancelled);
+  flights.forEach(({key})=>{
+    flightData[key]=flightData[key].filter(r=>{ if(ym(r)===main) return true; if(hasData(r)) add('填錯',`${key} ${r.year||''}/${r.date} 有資料但不屬於本月，未列入`); return false; });
+  });
+  const all=Object.values(flightData).flat();
+  const latest=all.filter(hasData).map(r=>r.date).sort().pop()||'';   // 最新填報日
+
+  // 尚未填寫＝最新填報日（含）之後的空白班次；更早的空白＝缺漏
+  flights.forEach(({key})=>{
+    flightData[key].forEach(r=>{
+      r.after=r.date>latest;
+      r.pending=!r.cancelled&&!!r.sched&&r.pax==null&&!r.paxErr&&r.actual==='—'&&r.date>=latest;
+      const open=!r.cancelled&&!r.pending;
+      const noPax=open&&r.pax==null&&!r.paxErr&&(!!r.sched||r.actual!=='—');
+      r.gap=noPax||r.paxErr;
+      if(noPax) add('缺漏',`${key} ${r.date} 缺載客數`);
+      if(open&&r.sched&&r.actual==='—') add('缺漏',`${key} ${r.date} 缺實際起飛時間`);
+      if(!r.cancelled&&r.pax>0&&!r.sched) add('缺漏',`${key} ${r.date} 缺計畫起飛時間`);
+      (r.errs||[]).forEach(e=>add('無法解析',`${key} ${r.date} ${e}`));
+      r.checks.forEach(c=>add(c.type,`${key} ${r.date} ${c.text}`));
+    });
+    const p=flightData[key].filter(r=>r.pending);
+    if(p.length) add('尚未填寫',`${key}：${p.map(r=>r.date).join('、')}`,p.length);
+  });
+  const dates=[...new Set(all.map(r=>r.date))].sort();
+  const dailyTotal=dates.map(date=>({date,after:date>latest}));
+
+  // 汇总 vs 分表（逐航班、逐日）
+  const inMonth=summary.filter(x=>x.date.slice(0,2)===mm), byDate=new Map(inMonth.map(x=>[x.date,x]));
+  summary.filter(x=>x.date.slice(0,2)!==mm&&x.total).forEach(x=>add('填錯',`汇总 ${x.date} 不屬於本月卻有數值 ${x.total}，未列入`));
+  const num=v=>(v==null||v==='')?0:Number(v), diff=new Set(); let allCols=true;
+  flights.forEach(({key})=>{
+    const [,pre='',no=key]=key.match(/^([A-Z]*)(\d+)$/)||[];
+    const re=new RegExp(`(\\((?:${pre})?|${pre||'\\('})${no}(?!\\d)`);
+    let col=-1;
+    for(const h of summary.head){ col=Array.from(h||[]).findIndex(c=>c!=null&&re.test(String(c).replace(/\s/g,'').toUpperCase())); if(col>=0) break; }
+    if(col<0){ allCols=false; add('無法核對',`汇总找不到 ${key} 欄位`); return; }
+    const mine=new Map(flightData[key].map(r=>[r.date,r]));
+    [...new Set([...mine.keys(),...byDate.keys()])].sort().forEach(d=>{
+      const r=mine.get(d), x=byDate.get(d); if(r&&r.paxErr){diff.add(d);return;}
+      const a=(r&&r.pax)||0, raw=x?x.row[col]:null, b=num(raw);
+      if(!x){ if(a) add('缺漏',`汇总缺 ${d}（${key} 分表 ${a} 人）`); return; }
+      if(a!==b){ diff.add(d); add('填錯',`${key} ${d} 載客數：汇总 ${raw??0}，分表 ${a}`); }
+    });
+  });
+  if(allCols){
+    const bad=inMonth.filter(x=>!diff.has(x.date)&&x.total!==all.filter(r=>r.date===x.date).reduce((t,r)=>t+(r.pax||0),0)).map(x=>x.date);
+    if(bad.length) add('填錯',`汇总總計欄與分表加總不同（可能含其他航班）：${bad.join('、')}`);
+  }
+
+  // 升艙：分表人次 vs 名單筆數
+  const upgradeRecords=upgrades.filter(u=>u.date.slice(0,2)===mm);
+  upgrades.filter(u=>u.date.slice(0,2)!==mm).forEach(u=>add('填錯',`升艙名單 ${u.date} ${u.flight} 不屬於本月，未列入`));
+  if(hasUpgradeSheet){
+    const n={}; upgradeRecords.forEach(u=>{const k=u.flight+'|'+u.date; n[k]=(n[k]||0)+1;});
+    flights.forEach(({key})=>flightData[key].forEach(r=>{ const k=key+'|'+r.date, c=n[k]||0; delete n[k]; if(c!==r.upgrade) add('填錯',`${key} ${r.date} 升艙人次：分表 ${r.upgrade}，名單 ${c}`); }));
+    Object.entries(n).forEach(([k,c])=>add('填錯',`升艙名單 ${k.replace('|',' ')}（${c} 筆）找不到對應分表資料`));
+  }
+  return {month:+mm,dailyTotal,upgradeRecords,issues};
+}
+
+// 所選航班每日合計：full＝完整日；part＝未填完（僅已填部分），不得混入趨勢
+function dayTotals(d, flights) {
+  return d.dailyTotal.map(x=>{
+    if(!x.date) return {date:'',inc:false,sum:null,full:null,part:null};
+    const rs=flights.map(f=>(d.flightData[f]||[]).find(r=>r.date===x.date)).filter(Boolean);
+    const filled=rs.filter(r=>r.pax!=null), sum=filled.reduce((t,r)=>t+r.pax,0);
+    const inc=x.after||rs.some(r=>r.pending||r.gap);
+    return {date:x.date,inc,sum,full:inc?null:sum,part:inc&&filled.length?sum:null};
+  });
 }
 
 // ═══════════════════════════════════════════
@@ -1334,7 +1430,7 @@ async function processCompareFiles(){
       const data=parseWorkbook(wb,true,baseFlights);
       if(!compareData[pf.month]) compareData[pf.month]={};
       compareData[pf.month][pf.year]=data;
-    } catch(e){ showError(`${pf.name}：${e.message}`); return; }
+    } catch(e){ compareData={}; showError(`${pf.name}：${e.message}`); return; }
   }
   const fm0=Object.keys(compareData)[0]; const fy0=Object.keys(compareData[fm0])[0];
   setupFlights(compareData[fm0][fy0]._flights, compareData[fm0][fy0].flightData);
@@ -1358,18 +1454,23 @@ function readXLS(file){
 function renderParseWarn(mode) {
   const sets = mode==='single' ? [['',singleData]]
     : Object.entries(compareData).flatMap(([m,ys])=>Object.entries(ys).map(([y,d])=>[`${m}${y} `,d]));
-  const list = sets.flatMap(([tag,d])=>Object.entries(d.flightData).flatMap(([f,rs])=>rs.flatMap(r=>(r.errs||[]).map(e=>`${tag}${f} ${r.date} ${e}`))));
-  document.getElementById('parse-warn').style.display = list.length ? 'block' : 'none';
-  document.getElementById('parse-warn-sum').textContent = `⚠ ${list.length} 個欄位無法解析，已視為缺漏（相關合計可能偏低，點此查看）`;
-  document.getElementById('parse-warn-list').textContent = list.join('\n');
+  const order=['填錯','缺漏','無法解析','無法核對','尚未填寫'];
+  const list=sets.flatMap(([tag,d])=>d.issues.map(i=>({...i,text:tag+i.text}))).sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
+  const box=document.getElementById('parse-warn');
+  box.style.display = list.length ? 'block' : 'none';
+  box.open = list.some(i=>i.type!=='尚未填寫');
+  const name={'填錯':'疑似填錯','尚未填寫':'尚未填寫班次'};
+  document.getElementById('parse-warn-sum').textContent = '⚠ 資料提醒：'+order.map(t=>{const n=list.filter(i=>i.type===t).reduce((a,i)=>a+i.n,0);return n?`${name[t]||t} ${n}`:'';}).filter(Boolean).join('・');
+  document.getElementById('parse-warn-list').textContent = list.map(i=>`[${name[i.type]||i.type}] ${i.text}`).join('\n');
 }
 
 // ═══════════════════════════════════════════
 //  LAUNCH APP
 // ═══════════════════════════════════════════
+let _singleName='';
 function launchApp(mode, data, fname) {
   currentMode = mode;
-  singleData  = data;
+  if (mode==='single') { singleData = data; _singleName = fname; }
   renderParseWarn(mode);
 
   // Header mode buttons
@@ -1400,12 +1501,22 @@ function launchApp(mode, data, fname) {
 function switchAppMode(mode) {
   if (mode === currentMode) return;
   // Check if target data exists
-  if (mode==='single' && !singleData) { alert('請先上傳單月資料'); return; }
-  if (mode==='compare' && Object.keys(compareData).length===0) { alert('請先上傳比較資料'); return; }
+  if (mode==='single' ? !singleData : Object.keys(compareData).length===0) {
+    if (confirm(`尚未上傳${mode==='single'?'單月':'比較'}資料，要現在上傳嗎？（目前資料會保留）`)) showUpload(mode);
+    return;
+  }
   // 還原目標模式的航班設定（FLIGHTS/FK 為全域，會被另一模式覆寫）
   if (mode==='single') setupFlights(singleData._flights, singleData.flightData);
   else { const fm=Object.keys(compareData)[0], fy=Object.keys(compareData[fm])[0]; setupFlights(compareData[fm][fy]._flights, compareData[fm][fy].flightData); }
-  launchApp(mode, singleData, document.getElementById('hdr-badge').textContent);
+  launchApp(mode, singleData, _singleName);
+}
+
+// 前往上傳頁，不清除已載入資料
+function showUpload(mode) {
+  setMode(mode); compareFiles=[]; fileInput.value=''; document.getElementById('file-list').innerHTML='';
+  progWrap.style.display='none'; progFill.style.width='0';
+  document.getElementById('app').style.display='none';
+  document.getElementById('upload-screen').style.display='flex';
 }
 
 // ═══════════════════════════════════════════
@@ -1447,7 +1558,7 @@ function applyMAToAllCharts() {
     const keep = chart.data.datasets.filter(d=>!d._isMA);
     if (showMA) {
       cfg.forEach(mc => {
-        const maData = movingAvg(mc.rawData, 7);
+        const maData = movingAvg(mc.rawData, 7).map((v,i)=>(mc.skip&&mc.skip[i])?null:v);
         keep.push({
           label: mc.label+' 7日均',
           data: maData,
@@ -1468,7 +1579,7 @@ function applyMAToAllCharts() {
 }
 
 function resetAll(){
-  singleData=null; compareData={}; compareFiles=[]; currentCMonth=null;
+  singleData=null; compareData={}; compareFiles=[]; currentCMonth=null; _dFilter=_hmFilter='ALL';
   document.getElementById('app').style.display='none';
   document.getElementById('upload-screen').style.display='flex';
   document.getElementById('file-list').innerHTML=''; fileInput.value='';
@@ -1507,9 +1618,11 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   const dates = dailyTotal.map(d=>d.date);
 
   // KPI
-  const ovTot=dailyTotal.map(d=>({date:d.date,total:FK.reduce((s,f)=>{const r=flightData[f].find(x=>x.date===d.date);return s+((r&&r.pax)||0);},0)}));
-  const totPax=ovTot.reduce((s,d)=>s+d.total,0);
-  const peak=ovTot.reduce((a,b)=>b.total>a.total?b:a,{total:0,date:'—'});
+  const ovTot=dayTotals({dailyTotal,flightData},FK);
+  const totPax=ovTot.reduce((s,d)=>s+(d.sum||0),0);
+  const peak=ovTot.reduce((a,b)=>b.full!=null&&b.full>a.total?{total:b.full,date:b.date}:a,{total:0,date:'—'});
+  const incDays=ovTot.filter(d=>d.inc).length;
+  document.getElementById('kpi-total-sub').textContent='旅客人數'+(incDays?`・含 ${incDays} 天未填完`:'');
   const upgFK=upgradeRecords.filter(r=>FK.includes(r.flight));
   let lfS=0,lfN=0; FK.forEach(f=>flightData[f].forEach(r=>{if(r.lf>0){lfS+=r.lf;lfN++;}}));
   document.getElementById('kpi-total').textContent=totPax.toLocaleString();
@@ -1518,25 +1631,28 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   document.getElementById('kpi-upgrade').textContent=upgFK.length;
   document.getElementById('kpi-lf').textContent=lfN?(lfS/lfN).toFixed(1)+'%':'—';
   document.getElementById('kpi-lf-sub').textContent=FK.length+'航班・簡單平均（不含停航日）';
-  document.getElementById('ov-sub').textContent=FK.length+'航班合計 + 7日均線（紅點為異常日）';
+  document.getElementById('ov-sub').textContent=FK.length+'航班合計 + 7日均線（紅點為異常日）'+(incDays?'；空心點＝未填完日期的已填部分，不列入均線、異常與最高單日':'');
   document.getElementById('upg-sub').textContent=`來源：優惠升艙統計表（共 ${upgradeRecords.length} 筆）`;
 
   const paxOf=(f,d)=>{ const r=flightData[f].find(x=>x.date===d); return (r&&r.pax!=null)?r.pax:null; };
   const lfOf =(f,d)=>{ const r=flightData[f].find(x=>x.date===d); return r&&r.lf>0?r.lf:null; };
   const pieOpts={cutout:'65%',plugins:{legend:{display:true,position:'bottom',labels:{color:'#6b8aaa',boxWidth:12,padding:12,font:{size:11}}},tooltip:{...TT.plugins.tooltip}}};
 
+  const skipOf=f=>dates.map(d=>{const r=flightData[f].find(x=>x.date===d);return !!(r&&(r.pending||r.after));});
+
   // Overview
   function movingAvg(data,w){ return data.map((_,i)=>{ const s=data.slice(Math.max(0,i-w+1),i+1).filter(v=>v!=null); return s.length?Math.round(s.reduce((a,b)=>a+b,0)/s.length):null; }); }
-  const rawOv=ovTot.map(d=>d.total);
-  const maOv=movingAvg(rawOv,7);
+  const rawOv=ovTot.map(d=>d.full);
+  const maOv=movingAvg(rawOv,7).map((v,i)=>ovTot[i].inc?null:v);
   const zOv=zScoreOf(rawOv,wdsOf(dates));
   const anomOv=zOv.map((z,i)=>(z!=null&&Math.abs(z)>2)?i:-1).filter(i=>i>=0);
   const residOv=rawOv.map((v,i)=>(v!=null&&maOv[i]!=null)?v-maOv[i]:null);
   mk('ch-overview','line',{labels:dates,datasets:[
     {label:'每日總載客',data:rawOv,borderColor:'#2e7ec7',backgroundColor:'rgba(46,126,199,.1)',fill:true,tension:.35,
      pointRadius:dates.map((_,i)=>anomOv.includes(i)?6:3),pointBackgroundColor:dates.map((_,i)=>anomOv.includes(i)?'#ef4444':'#2e7ec7'),
-     pointHoverRadius:8,borderWidth:2,spanGaps:true},
-    {label:'7日均線',data:maOv,borderColor:'#f0b429',backgroundColor:'transparent',fill:false,tension:.4,pointRadius:0,borderWidth:1.5,spanGaps:true}
+     pointHoverRadius:8,borderWidth:2,spanGaps:false},
+    {label:'7日均線',data:maOv,borderColor:'#f0b429',backgroundColor:'transparent',fill:false,tension:.4,pointRadius:0,borderWidth:1.5,spanGaps:false},
+    ...(ovTot.some(d=>d.part!=null)?[{label:'未填完（僅已填部分）',data:ovTot.map(d=>d.part),showLine:false,borderColor:'#2e7ec7',backgroundColor:'#fff',pointBackgroundColor:'#fff',pointRadius:5,pointBorderWidth:2}]:[])
   ]},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#6b8aaa',boxWidth:12,padding:12,font:{size:11}}}},scales:{...BS,y:{...BS.y,min:0}}});
   mk('ch-trend-residual','bar',{labels:dates,datasets:[{label:'落差(實際-7日均)',data:residOv,
     backgroundColor:residOv.map(v=>v==null?'#8496a955':v>=0?'#17a34a99':'#ef444499'),
@@ -1547,7 +1663,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
     return `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)"><span style="font-family:var(--mono)">${dates[i]}</span><span>${rawOv[i].toLocaleString()} 人</span><span style="color:${c}">${dir}（Z=${zOv[i].toFixed(1)}）</span></div>`;
   }).join('') : '<div style="color:var(--text-3)">本月無顯著異常日</div>';
   const qb=document.getElementById('quality-tbody');
-  if(qb) qb.innerHTML=FK.map(f=>{const rs=flightData[f];const days=rs.filter(r=>r.pax!=null).length;const cnl=rs.filter(r=>r.cancelled).length;const idle=rs.filter(r=>r.pax==null&&!r.cancelled&&!r.paxErr).length;const noAct=rs.filter(r=>r.sched&&!r.cancelled&&(r.actual==='—'||r.timeErr)).length;const g=noAct===0?'✓':noAct<=2?'⚠':'✕';return `<tr><td><span class="badge" style="background:${FC[f]}22;color:${FC[f]}">${f}</span></td><td style="font-family:var(--mono)">${days}</td><td style="font-family:var(--mono)">${cnl}</td><td style="font-family:var(--mono)">${idle}</td><td style="font-family:var(--mono)">${noAct}</td><td>${g}</td></tr>`;}).join('');
+  if(qb) qb.innerHTML=FK.map(f=>{const rs=flightData[f];const days=rs.filter(r=>r.pax!=null).length;const cnl=rs.filter(r=>r.cancelled).length;const idle=rs.filter(r=>r.pax==null&&!r.cancelled&&!r.gap&&!r.pending&&!r.after).length;const noT=r=>r.sched&&!r.cancelled&&!r.pending&&(r.actual==='—'||r.timeErr);const noAct=rs.filter(noT).length;const pend=rs.filter(r=>r.pending).length;const bad=rs.filter(r=>r.gap||noT(r)).length;const g=bad===0?'✓':bad<=2?'⚠':'✕';return `<tr><td><span class="badge" style="background:${FC[f]}22;color:${FC[f]}">${f}</span></td><td style="font-family:var(--mono)">${days}</td><td style="font-family:var(--mono)">${cnl}</td><td style="font-family:var(--mono)">${idle}</td><td style="font-family:var(--mono)">${noAct}</td><td style="font-family:var(--mono)">${pend}</td><td>${g}</td></tr>`;}).join('');
   mk('ch-pie','doughnut',{labels:FK.map(f=>FLIGHTS[f].label),datasets:[{data:FK.map(f=>flightData[f].reduce((s,r)=>s+(r.pax||0),0)),backgroundColor:FK.map(f=>FLIGHTS[f].color),borderColor:'#fff',borderWidth:3,hoverOffset:8}]},pieOpts);
   mk('ch-upg-pie','doughnut',{labels:FK.map(f=>FLIGHTS[f].label),datasets:[{data:FK.map(f=>upgradeRecords.filter(r=>r.flight===f).length),backgroundColor:FK.map(f=>FLIGHTS[f].color),borderColor:'#fff',borderWidth:3,hoverOffset:8}]},pieOpts);
 
@@ -1555,7 +1671,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   const paxCh=mk('ch-pax','line',{labels:dates,datasets:FK.map(f=>({label:FLIGHTS[f].label,data:dates.map(d=>paxOf(f,d)),borderColor:FLIGHTS[f].color,backgroundColor:'transparent',tension:.3,pointRadius:2,pointHoverRadius:5,borderWidth:2,spanGaps:false}))},{...TT,scales:BS});
   mkLegend('leg-pax',paxCh,FK);
   // Register ch-pax for MA
-  MA_CHARTS['ch-pax'] = FK.map(f=>({label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:dates.map(d=>paxOf(f,d))}));
+  MA_CHARTS['ch-pax'] = FK.map(f=>({skip:skipOf(f),label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:dates.map(d=>paxOf(f,d))}));
   document.getElementById('grid-s-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)}</div><div class="card-sub">${PAX_SUB[f]||'每日趨勢'}</div><canvas id="ch-s-${f.toLowerCase()}" height="130"></canvas><div id="anom-${f.toLowerCase()}" style="font-size:11px;color:var(--text-3);margin-top:6px;line-height:1.6"></div></div>`).join('');
   FK.forEach(f=>{
     const id=f.toLowerCase();
@@ -1565,7 +1681,7 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
     mk('ch-s-'+id,'bar',{labels:dates,datasets:[{label:FLIGHTS[f].label,data:rawD,
       backgroundColor:dates.map((_,j)=>anomD.includes(j)?'#ef4444cc':FLIGHTS[f].color+'55'),
       borderColor:dates.map((_,j)=>anomD.includes(j)?'#ef4444':FLIGHTS[f].color),borderWidth:1,borderRadius:2,skipNull:true}]},{...TT,scales:{...BS,y:{...BS.y,min:0}}});
-    MA_CHARTS['ch-s-'+id]=[{label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:rawD}];
+    MA_CHARTS['ch-s-'+id]=[{skip:skipOf(f),label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:rawD}];
     const anomNote=document.getElementById('anom-'+id);
     if(anomNote) anomNote.innerHTML = anomD.length
       ? '異常：'+anomD.map(j=>`${dates[j]}（${rawD[j]}人，${zD[j]>0?'↑':'↓'}${Math.abs(zD[j]).toFixed(1)}σ）`).join('、')
@@ -1579,11 +1695,11 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   lfDs.push({label:'80%目標',data:dates.map(()=>80),borderColor:'rgba(100,116,139,.5)',borderDash:[6,4],borderWidth:1,pointRadius:0,fill:false});
   const lfCh=mk('ch-lf','line',{labels:dates,datasets:lfDs},{...TT,scales:{...BS,y:{...BS.y,min:0,max:110,ticks:{callback:v=>v+'%'}}},plugins:{...TT.plugins,tooltip:{...TT.plugins.tooltip,callbacks:{label:ctx=>ctx.dataset.label.includes('目標')?null:` ${ctx.dataset.label}: ${ctx.parsed.y}%`}}}});
   mkLegend('leg-lf',lfCh,FK);
-  MA_CHARTS['ch-lf']=FK.map(f=>({label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:dates.map(d=>lfOf(f,d))}));
+  MA_CHARTS['ch-lf']=FK.map(f=>({skip:skipOf(f),label:FLIGHTS[f].label,color:FLIGHTS[f].color,rawData:dates.map(d=>lfOf(f,d))}));
   if(showMA) applyMAToAllCharts();
 
   // Upgrade
-  const ubd={}; upgradeRecords.forEach(r=>{ubd[r.date]=(ubd[r.date]||0)+1;});
+  const ubd={}; upgFK.forEach(r=>{ubd[r.date]=(ubd[r.date]||0)+1;});
   mk('ch-s-upg-bar','bar',{labels:dates,datasets:[{label:'升艙人次',data:dates.map(d=>ubd[d]||0),backgroundColor:'#2e7ec788',borderColor:'#2e7ec7',borderWidth:1,borderRadius:3}]},{...TT,scales:{...BS,y:{...BS.y,min:0,ticks:{stepSize:1}}}});
   mk('ch-upg-stack','bar',{labels:dates,datasets:FK.map(f=>{const m={};upgradeRecords.filter(r=>r.flight===f).forEach(r=>{m[r.date]=(m[r.date]||0)+1;});return{label:FLIGHTS[f].label,data:dates.map(d=>m[d]||0),backgroundColor:FLIGHTS[f].color+'aa',borderColor:FLIGHTS[f].color,borderWidth:1,borderRadius:2,stack:'u'};})},{...TT,scales:{...BS,y:{...BS.y,stacked:true,min:0,ticks:{stepSize:1}},x:{...BS.x,stacked:true}},plugins:{legend:{display:true,position:'bottom',labels:{color:'#6b8aaa',boxWidth:12,padding:12,font:{size:11}}},tooltip:{...TT.plugins.tooltip}}});
   const ugTbody=document.getElementById('upg-s-tbody'); ugTbody.innerHTML=''; let totalFee=0;
@@ -1608,10 +1724,12 @@ function initSingleMode({flightData,dailyTotal,upgradeRecords,delayData,monthLab
   dDs.push({label:_dTh.sev+'分',data:dDates.map(d=>({x:d,y:_dTh.sev})),borderColor:'rgba(239,68,68,.3)',borderDash:[6,3],borderWidth:1.5,pointRadius:0,showLine:true,type:'line'});
   const dCh=mk('ch-delay','scatter',{datasets:dDs},{scales:{x:{type:'category',labels:dDates,grid:GL,ticks:{maxRotation:0,font:{size:11}}},y:{grid:GL,title:{display:true,text:'延誤分鐘',color:'#6b8aaa',font:{size:11}},ticks:{callback:v=>(v>=0?'+':'')+v+' min'}}},plugins:{legend:{display:false},tooltip:{...TT.plugins.tooltip,callbacks:{label:ctx=>` ${ctx.dataset.label}  ${ctx.raw.y>=0?'+':''}${ctx.raw.y} 分鐘`}}}});
   mkLegend('leg-delay',dCh,FK);
+  const keep=v=>FK.includes(v)?v:'ALL', dKeep=keep(_dFilter), hmKeep=keep(_hmFilter);
   buildDelayFilterButtons();
   buildHeatmapFilterButtons();
-  renderDelayTable('ALL');
-  renderHeatmap('ALL', document.querySelector('#hm-flight-bar .flight-btn'));
+  const btnOf=(bar,v)=>[...document.querySelectorAll(bar+' .flight-btn')].find(b=>b.textContent===(v==='ALL'?'全部':v));
+  filterDelay(dKeep, btnOf('#delay-filter-bar',dKeep));
+  renderHeatmap(hmKeep, btnOf('#hm-flight-bar',hmKeep));
 }
 
 function buildDelayFilterButtons() {
@@ -1639,6 +1757,7 @@ function buildHeatmapFilterButtons() {
 }
 
 function renderHeatmap(flightFilter, btn) {
+  _hmFilter=flightFilter;
   // Toggle active button in heatmap bar
   if(btn) { document.querySelectorAll('#hm-flight-bar .flight-btn').forEach(b=>b.classList.remove('active')); btn.classList.add('active'); }
   const rows = (flightFilter==='ALL' ? _delay : _delay.filter(r=>r.flight===flightFilter))
@@ -1699,7 +1818,7 @@ function renderHeatmap(flightFilter, btn) {
   document.getElementById('heatmap-container').innerHTML=html; addTableTools();
 }
 
-let _dTh={ok:15,sev:30},_dRows=[];
+let _dTh={ok:15,sev:30},_dRows=[],_dFilter='ALL',_hmFilter='ALL';
 function renderDelayBreak(rows){
   const tb=document.getElementById('delay-break-tbody'); if(!tb) return;
   const ok=rows.filter(r=>!r.cancelled&&r.delayMin!=null), WD=['日','一','二','三','四','五','六'];
@@ -1712,7 +1831,7 @@ function renderDelayKPI(rows){
   const el=document.getElementById('delay-kpi-single'); if(!el) return;
   _dRows=rows;
   const ok=rows.filter(r=>!r.cancelled&&r.delayMin!=null).map(r=>r.delayMin).sort((a,b)=>a-b);
-  const n=ok.length, sched=rows.filter(r=>r.sched).length, cnl=rows.filter(r=>r.cancelled).length;
+  const n=ok.length, sched=rows.filter(r=>r.sched&&!r.pending).length, cnl=rows.filter(r=>r.cancelled).length;
   const pct=c=>n?(c/n*100).toFixed(1)+'%':'—';
   const q=p=>n?ok[Math.min(n-1,Math.ceil(p*n)-1)]:null;
   const f=v=>v==null?'—':(v>0?'+':'')+v+' 分';
@@ -1720,6 +1839,7 @@ function renderDelayKPI(rows){
   el.innerHTML=defs.map(([l,v,c])=>`<div class="kpi-card" style="--kpi-color:${c}"><div class="kpi-label">${l}</div><div class="kpi-years"><div class="kpi-year"><div class="kpi-yr-val" style="color:${c}">${v}</div></div></div></div>`).join('')+`<div style="grid-column:1/-1;font-size:11px;color:var(--text-3)">有效樣本 n=${n}${n<10?'（樣本偏少，僅供參考）':''}　延誤＝實際起飛 − 計畫起飛（HH:MM 相減，跨午夜自動校正）；取消率＝取消 ÷ 有排班；隨上方航班篩選與下方篩選連動　門檻：準點 ≤ <select onchange="_dTh.ok=+this.value;renderDelayKPI(_dRows);renderDelayBreak(_dRows)">${[0,5,15].map(v=>`<option value=${v}${v===_dTh.ok?' selected':''}>${v} 分</option>`).join('')}</select>　嚴重 ≥ <select onchange="_dTh.sev=+this.value;rerenderCurrent()">${[30,45,60].map(v=>`<option value=${v}${v===_dTh.sev?' selected':''}>${v} 分</option>`).join('')}</select></div>`;
 }
 function renderDelayTable(filter) {
+  _dFilter=filter;
   const _t=(id,t)=>{const e=document.getElementById(id); if(e) e.textContent=t;};
   _t('delay-chart-sub',`正值=延誤，負值=提早；≥${_dTh.sev}分鐘以紅色標記`); _t('lg-sev',`延誤≥${_dTh.sev}分`); _t('lg-mild',`延誤1–${_dTh.sev-1}分`);
   const tbody=document.getElementById('delay-tbody'); tbody.innerHTML='';
@@ -1733,7 +1853,8 @@ function renderDelayTable(filter) {
     const c=FC[r.flight]||'#7a8499';
     let chip;
     if(r.cancelled)         chip=`<span class="dchip" style="background:#e0e8f055;color:#9ab0c8">取消</span>`;
-    else if(r.actual==='—') chip=`<span class="dchip" style="background:#e0e8f033;color:#b0bfce">未排班</span>`;
+    else if(r.pending)      chip=`<span class="dchip" style="background:#f1f5f9;color:#6b8aaa;border:1px dashed #9ab0c8">尚未填寫</span>`;
+    else if(r.actual==='—') chip=`<span class="dchip" style="background:#e0e8f033;color:#8a5f00">缺實際時間</span>`;
     else if(r.timeErr)      chip=`<span class="dchip" style="background:#fff8e1;color:#8a5f00">⚠ 格式錯誤</span>`;
     else if(r.delayMin==null)chip=`<span style="color:var(--text-3);font-size:12px">—</span>`;
     else if(isLate30)       chip=`<span class="dchip" style="background:#ef444418;color:#ef4444;border:1px solid #ef444466">+${r.delayMin} 分</span>`;
@@ -1772,7 +1893,7 @@ function buildMonthBar(){
   const zhMon=MONTH_ZH[MONTH_MAP[months[0]]]||months[0];
   document.getElementById('hdr-period').textContent=zhMon+'月 比較';
   document.getElementById('hdr-badge').textContent=`${Object.values(compareData[months[0]]).length} 個年份`;
-  if(months.length===1) el.querySelector('.month-pill').click();
+  const cur=months.indexOf(currentCMonth); if(months.length===1||cur>=0) el.children[Math.max(cur,0)].click();
 }
 
 function selectCompareMonth(mon){
@@ -1812,7 +1933,7 @@ function buildCompareCharts(years, data){
 
   // ── Pax: per-flight overlays ──
   document.getElementById('grid-c-pax').innerHTML = FK.map(f=>`<div class="card"><div class="card-title">${esc(FLIGHTS[f].label)}</div><div class="card-sub" id="sub-${f.toLowerCase()}"></div><div class="year-legend" id="leg-c-${f.toLowerCase()}"></div><canvas id="ch-c-${f.toLowerCase()}" height="180"></canvas></div>`).join('');
-  document.getElementById('ctotal-sub').textContent=FK.length+'航班合計';
+  document.getElementById('ctotal-sub').textContent=FK.length+'航班合計（分表加總；空心點＝未填完，僅已填部分）';
   FK.forEach(f=>{
     const maxDays=Math.max(...years.map(y=>data[y].flightData[f].length));
     const dayLabels=Array.from({length:maxDays},(_,i)=>String(i+1));
@@ -1820,25 +1941,27 @@ function buildCompareCharts(years, data){
     if(subEl){ const totals=years.map(y=>data[y].flightData[f].reduce((s,r)=>s+(r.pax||0),0)); subEl.textContent=years.map((y,i)=>`${y}: ${totals[i].toLocaleString()}人`).join('　'); }
     mk('ch-c-'+f.toLowerCase(),'line',{labels:dayLabels,datasets:years.map(y=>({label:String(y),data:data[y].flightData[f].map(r=>r.pax),borderColor:yearColor(y,years),backgroundColor:'transparent',tension:.3,pointRadius:2,pointHoverRadius:5,borderWidth:2,spanGaps:true}))},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:10,font:{size:10}}}},scales:{...BS,y:{...BS.y,min:0}}});
     mkYearLegend('leg-c-'+f.toLowerCase(),years);
-    MA_CHARTS['ch-c-'+f.toLowerCase()]=years.map(y=>({label:String(y),color:yearColor(y,years),rawData:data[y].flightData[f].map(r=>r.pax)}));
+    MA_CHARTS['ch-c-'+f.toLowerCase()]=years.map(y=>({skip:data[y].flightData[f].map(r=>r.pending||r.after),label:String(y),color:yearColor(y,years),rawData:data[y].flightData[f].map(r=>r.pax)}));
   });
 
   // Total trend + bar
+  const totals=Object.fromEntries(years.map(y=>[y,dayTotals(data[y],FK)]));
+  const hasInc=years.some(y=>totals[y].some(d=>d.inc));
   const maxDays=Math.max(...years.map(y=>data[y].dailyTotal.length));
   const dayLabels=Array.from({length:maxDays},(_,i)=>String(i+1));
-  mk('ch-c-total-trend','line',{labels:dayLabels,datasets:years.map(y=>({label:String(y),data:data[y].dailyTotal.map(d=>d.total),borderColor:yearColor(y,years),backgroundColor:'transparent',tension:.3,pointRadius:3,pointHoverRadius:6,borderWidth:2,spanGaps:true}))},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:12,font:{size:11}}}},scales:{...BS,y:{...BS.y,min:0}}});
+  mk('ch-c-total-trend','line',{labels:dayLabels,datasets:years.map(y=>({label:String(y),data:totals[y].map(d=>d.full),borderColor:yearColor(y,years),backgroundColor:'transparent',tension:.3,pointRadius:3,pointHoverRadius:6,borderWidth:2,spanGaps:false})).concat(years.filter(y=>totals[y].some(d=>d.part!=null)).map(y=>({label:y+' 未填完',data:totals[y].map(d=>d.part),showLine:false,borderColor:yearColor(y,years),backgroundColor:'#fff',pointRadius:5,pointBorderWidth:2})))},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:12,font:{size:11}}}},scales:{...BS,y:{...BS.y,min:0}}});
   mkYearLegend('leg-c-total',years);
-  MA_CHARTS['ch-c-total-trend']=years.map(y=>({label:String(y),color:yearColor(y,years),rawData:data[y].dailyTotal.map(d=>d.total)}));
+  MA_CHARTS['ch-c-total-trend']=years.map(y=>({label:String(y),color:yearColor(y,years),rawData:totals[y].map(d=>d.full),skip:totals[y].map(d=>d.inc)}));
   mk('ch-c-total-bar','bar',{labels:FK.map(f=>FLIGHTS[f].label),datasets:years.map(y=>({label:String(y),data:FK.map(f=>data[y].flightData[f].reduce((s,r)=>s+(r.pax||0),0)),backgroundColor:yearColor(y,years)+'bb',borderColor:yearColor(y,years),borderWidth:1,borderRadius:4}))},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:12,font:{size:11}}}},scales:{...BS,y:{...BS.y,min:0}}});
   if(showMA) applyMAToAllCharts();
 
   // KPI grid
   const kpiDefs=[
-    {label:'月總載客',color:'#2d6bc4',get:y=>data[y].dailyTotal.reduce((s,d)=>s+d.total,0),fmt:v=>v.toLocaleString()},
-    {label:'日均載客（營運日）',color:'#2d6bc4',get:y=>{const d=data[y].dailyTotal.filter(x=>x.total>0).length;return d?Math.round(data[y].dailyTotal.reduce((s,x)=>s+x.total,0)/d):0;},fmt:v=>v.toLocaleString()},
+    {label:'月總載客',partial:true,color:'#2d6bc4',get:y=>totals[y].reduce((s,d)=>s+(d.sum||0),0),fmt:v=>v.toLocaleString()},
+    {label:'日均載客（完整營運日）',color:'#2d6bc4',get:y=>{const d=totals[y].filter(x=>x.full>0);return d.length?Math.round(d.reduce((s,x)=>s+x.full,0)/d.length):0;},fmt:v=>v.toLocaleString()},
     {label:'平均載客率',pp:true,color:'#9b7fe8',get:y=>{const rs=FK.flatMap(f=>data[y].flightData[f].filter(r=>r.lf>0));return rs.length?(rs.reduce((s,r)=>s+r.lf,0)/rs.length):0;},fmt:v=>v.toFixed(1)+'%'},
-    {label:'升艙人次',color:'#e8744a',get:y=>data[y].upgradeRecords.length,fmt:v=>v},
-    {label:'最高單日',color:'#f0b429',get:y=>Math.max(...data[y].dailyTotal.map(d=>d.total)),fmt:v=>v.toLocaleString()},
+    {label:'升艙人次',partial:true,color:'#e8744a',get:y=>data[y].upgradeRecords.length,fmt:v=>v},
+    {label:'最高單日',color:'#f0b429',get:y=>Math.max(0,...totals[y].filter(d=>d.full!=null).map(d=>d.full)),fmt:v=>v.toLocaleString()},
   ];
   const kpiEl=document.getElementById('kpi-grid-compare'); kpiEl.innerHTML='';
   kpiDefs.forEach(kpi=>{
@@ -1850,6 +1973,7 @@ function buildCompareCharts(years, data){
       const pct=kpi.pp?(v1-v0).toFixed(1):(v0>0?((v1-v0)/v0*100).toFixed(1):null);
       if(pct!==null){const cls=pct>0?'up':pct<0?'down':'flat';const sign=pct>0?'▲':pct<0?'▼':'—';deltaHtml=`<div class="kpi-delta ${cls}">${sign} ${Math.abs(pct)}${kpi.pp?' pp':'%'}</div>`;}
     }
+    if(kpi.partial&&hasInc) deltaHtml='<div class="kpi-delta flat">含未填完日期，不比較增減</div>';
     div.innerHTML=`<div class="kpi-label">${kpi.label}</div><div class="kpi-years">${years.map((y,i)=>`<div class="kpi-year"><div class="kpi-yr-label">${y}</div><div class="kpi-yr-val" style="color:${kpi.color}">${kpi.fmt(vals[i])}</div></div>`).join('')}</div>${deltaHtml}`;
     kpiEl.appendChild(div);
   });
@@ -1861,7 +1985,7 @@ function buildCompareCharts(years, data){
     const dl=Array.from({length:maxD},(_,i)=>String(i+1));
     mk('ch-c-lf-'+f.toLowerCase(),'line',{labels:dl,datasets:years.map(y=>({label:String(y),data:data[y].flightData[f].map(r=>r.lf>0?r.lf:null),borderColor:yearColor(y,years),backgroundColor:'transparent',tension:.3,pointRadius:2,pointHoverRadius:5,borderWidth:2,spanGaps:false}))},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:10,font:{size:10}}}},scales:{...BS,y:{...BS.y,min:0,max:110,ticks:{callback:v=>v+'%'}}}});
     mkYearLegend('leg-c-lf-'+f.toLowerCase(),years);
-    MA_CHARTS['ch-c-lf-'+f.toLowerCase()]=years.map(y=>({label:String(y),color:yearColor(y,years),rawData:data[y].flightData[f].map(r=>r.lf>0?r.lf:null)}));
+    MA_CHARTS['ch-c-lf-'+f.toLowerCase()]=years.map(y=>({skip:data[y].flightData[f].map(r=>r.pending||r.after),label:String(y),color:yearColor(y,years),rawData:data[y].flightData[f].map(r=>r.lf>0?r.lf:null)}));
   });
   mk('ch-c-lf-bar','bar',{labels:FK.map(f=>FLIGHTS[f].label),datasets:years.map(y=>{const avgs=FK.map(f=>{const rs=data[y].flightData[f].filter(r=>r.lf>0);return rs.length?(rs.reduce((s,r)=>s+r.lf,0)/rs.length).toFixed(1):0;});return{label:String(y),data:avgs,backgroundColor:yearColor(y,years)+'bb',borderColor:yearColor(y,years),borderWidth:1,borderRadius:4};})},{...TT,plugins:{...TT.plugins,legend:{display:true,position:'top',align:'end',labels:{color:'#8496a9',boxWidth:10,padding:12,font:{size:11}}}},scales:{...BS,y:{...BS.y,min:0,max:110,ticks:{callback:v=>v+'%'}}}});
   if(showMA) applyMAToAllCharts();
