@@ -841,12 +841,21 @@ function parsePNL() {
   renderResults();
 }
 
+const SSR_CODES = ['WCHR','WCHC','WCHS','UMNR','UM','VGML','KSML','BBML','SPML','MEDA','LANG'];
+const NAME_STOP = new Set(['MR','MS','MRS','MSTR','MISS','CHD','INF','ET','NUMBER','DELETED','SSR', ...SSR_CODES]);
+function parseName(text) {
+  const m = text.match(/\d+\.\s+\d*([A-Z]+(?:-[A-Z]+)*\/[A-Z]+(?:-[A-Z]+)*)((?: [A-Z]{2,}(?:-[A-Z]+)*(?=\s|$))*)/);
+  if (!m) return '—';
+  const extra = [];
+  for (const t of m[2].trim().split(' ').filter(Boolean)) { if (NAME_STOP.has(t)) break; extra.push(t); }
+  return [m[1].replace('/', ' '), ...extra].join(' ');
+}
+
 function parsePassenger(text, idx) {
   const bnMatch = text.match(/\bBN(\d+)\b/);
   const bn = bnMatch ? parseInt(bnMatch[1]) : idx;
 
-  const nameMatch = text.match(/\d+\.\s+\d*([A-Z]+\/[A-Z]+)/);
-  const name = nameMatch ? nameMatch[1].replace('/', ' ') : '—';
+  const name = parseName(text);
 
   const seatMatch = text.match(/\*?(\d{1,3}[A-Z])\s+([A-Z])\s/);
   const seat  = seatMatch ? seatMatch[1] : '—';
@@ -857,8 +866,7 @@ function parsePassenger(text, idx) {
 
   const deleted = /DELETED/i.test(text);
 
-  const ssrCodes = ['WCHR','WCHC','WCHS','UMNR','UM','VGML','KSML','BBML','SPML','MEDA','LANG'];
-  const ssrMatch = ssrCodes.filter(c => new RegExp(`\\b${c}\\b`).test(text));
+  const ssrMatch = SSR_CODES.filter(c => new RegExp(`\\b${c}\\b`).test(text));
 
   if (name === '—' && !ticket) return null;
   return { idx, bn, name, seat, cabin, ticket, deleted, ssr: ssrMatch.join(' ') };
@@ -874,7 +882,8 @@ function renderResults() {
   // Stats
   const classCounts = {};
   let noTicket = 0;
-  for (const p of parsedData) {
+  const active = parsedData.filter(p => !p.deleted);
+  for (const p of active) {
     classCounts[p.cabin] = (classCounts[p.cabin]||0) + 1;
     if (!p.ticket) noTicket++;
   }
@@ -892,7 +901,7 @@ function renderResults() {
   }).join('');
 
   statsHtml += `<div class="stat-chip">
-    <div class="stat-chip-num num-default" data-target="${parsedData.length}">0</div>
+    <div class="stat-chip-num num-default" data-target="${active.length}">0</div>
     <div class="stat-chip-label">Total PAX</div>
   </div>`;
 
@@ -962,7 +971,7 @@ function animateCount(el) {
 function copyTSV() {
   const lines = ['票號\t艙等'];
   for (const p of parsedData) {
-    if (p.ticket) lines.push(`${p.ticket}\t${p.cabin}`);
+    if (p.ticket && !p.deleted) lines.push(`${p.ticket}\t${p.cabin}`);
   }
   navigator.clipboard.writeText(lines.join('\n'));
   const btn = document.getElementById('copy-btn');
