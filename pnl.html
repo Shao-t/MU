@@ -1041,14 +1041,14 @@ async function fbSubmit(){
 (function(){
   if(matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const opt={
-    particles:60,                 // 桌機數量；窄螢幕自動減半
+    particles:30,                 // 桌機數量；窄螢幕自動減半
     size:{min:1.5,max:4},         // 半徑 px
     speed:{min:0.4,max:1.2},      // 下落速度
     opacity:{min:0.35,max:0.8},
     wind:0.25,                    // 平均橫向飄移
     sway:{min:0.2,max:0.8},       // 左右擺動幅度
     friction:0.98,                // 橫向速度衰減
-    fps:30,                       // 幀率上限（省電）
+    fps:60,                       // 幀率上限
     autoresize:true
   };
   const img=new Image();img.src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAwFBMVEVum7GfsN61y+RVc6Zzm9OfuNRrjrdrjLB4n8lzk7ir0e2iudSWstKFnbqtxN+IoLt6nMV0mMKwxd3R3esPK2wdbXw7dLF///+CnLtXeqGjtrvE1utVVVUAAD8AOI07XogAf/9kfqmZZmaqVar/AAD/v7/E1+oAAAClutWZs9KOqsmvw9v+//+xyOSOqsqLp8h/f/+Mp8p/f3/G1uuXs9OqqqoAAP93lrmMp8YA//94mLqKqMuOqs6Xs9GbttamvdZ3pdxHAAAAQHRSTlMWFuAZHG5boe/QHafa7WKiVaGcFgcMCAJfmQ/9AwQJSQJZBQMBBJQA+fj3+gH80LACbwL7jgMBspAB8C5Krk/OAVsBbgAABAxJREFUeNqVVoe22kgMnXHHpvNaku1NI01xBZv+/3+1GvLIvrzDJoRiDh5d1SvJAm6+DMDm9om4eXcLf/wJPwAwsMr6v5vN3YDG9BkuoLoXsIWQULv7XdrAE2odmHsBxoR7p6yTa7O9A/AEsD5NUqVnNF2btbjDggRRtKjaYg/R9yxsQXwYqRqgRtvx1RUJmG8BBBxoosb1gZTGOEFSu/277L4BSMFnEqnVqTwqtZSpVVozwIj1DcDmYvrZHC3pYMRBD8FZa3sOzSu33gCax+q5AUgSY6qNOYmRbokUWqu6+AnWIBYnFtqA+OmtBVlm5JPyAC+0I0vKnknHrNpsOtRFdLUi4BHCD0WZR5OdHkAIEHI5cxz0eDYb9h/Xv4VwRHIQjs7pryzMApDudBDvSwxqSNWJNS05Dk0YcA1hQJEQljIh2qXw0wXQZUwdnKMuT2lQQA5hqRSqwJ+Bs3VJwR5bVnH0RWXqrAIcoRoHAe3Ltn6u4tnjgOocHuONDF2bOxuMNYsE0lReB8eVwwL1p1bPj20NAlsck/L8A3jctfW41UpRuFr5uH2WTANTi0ory4nv+1yMFYu0+ig+DrNj4P21iIyurmmVZtrVXUxKqU+KYoDeBz0CiC1Ls6Z+GSexWX9NjT3SmaxS2s6jY6Y0ufyXY8v1w7Oy/XtqGLnel4ee6pjdxQAniIRnx3+KqaJT9/J85dN/XOLvQZwCLhmnlC/+w+BzLKcPN9laCRG6ABdZrMizW9OEhmWKwSSJcnm7H15wlKxEUpIm4l6YZHUNUYnprX5oTJgOJ06QOJC7OMMpVpNBzCFfTkbzL230CmhEk2RjosNix+5YRdryaNL67HZJb2lcmqh675LpyGqvHKnk1uHfztth17SOP37tUmXyflbK6ZjLwJ1TPDiOGQuI8eKaS6Jh9iEx1RWwldAFhEwO32jZWL5ceEJ7WfsbTADiJDiItl9cyuURL1lHPouZfiyH9gBAI3cxQuSia8dtjUhVUKDXdBhhsZJz583xe5DTU4DD0mdt6LJFxLNTQAPpiD1mm4qS0k4hQtw50s5Z6xsIDzxuPC8n2YL57V3KOFZXHkvsD+NP00rO0ocFuxfOp00uEH8vcJdknGmd/Qwb7ri/SmyDkywRBUyDlS8R/1F+YrLGf2wU0mQ2P1mF5WcLWzhMJeTc9XJ7kYlK8tlBV0eNn82SS7mHeDm/dtzn0SaGYsU9IiDJkHpUI46h57EB66dFIGTztnAyN1+2rIBa97JWahx1PHf8IAMTeiH5ruNMtTWvzQS5d6nzy+XK/e+s3cPOAwSEr2vDfHMDbaR03KJuJ7bVvXtadhx0aJp7F7vkAakxvHr0fUD1HDmVPDT3P5zw8oh+5OHkksb/OfkXK0dH6CjQQ+AAAAAASUVORK5CYII=';  // 雪花圖（48px）
@@ -1069,14 +1069,15 @@ async function fbSubmit(){
   }
   function frame(t){
     raf=requestAnimationFrame(frame);
-    if(t-last<1000/opt.fps)return; last=t;
+    const dt=t-last;if(dt<1000/opt.fps-2)return; last=t;
+    const k=Math.min(dt,50)/16.67;               // 以時間差計算，速度不受幀率影響
     x.clearRect(0,0,W,H);                       // 不留拖尾殘影
     x.fillStyle='#9fb0f0';const ok=img.complete&&img.naturalWidth;
     for(const p of list){
-      p.ph+=0.03;
-      p.vx=(p.vx+opt.wind*0.02)*opt.friction;
-      p.x+=p.vx+Math.sin(p.ph)*p.sw;
-      p.y+=p.vy*p.r*0.5+p.vy*0.6;               // 大片下落較快
+      p.ph+=0.03*k;
+      p.vx=(p.vx+opt.wind*0.02*k)*Math.pow(opt.friction,k);
+      p.x+=(p.vx+Math.sin(p.ph)*p.sw)*k;
+      p.y+=(p.vy*p.r*0.5+p.vy*0.6)*k;               // 大片下落較快
       if(p.y>H+10||p.x>W+10||p.x<-10){Object.assign(p,make(false));if(Math.random()<.3)p.x=Math.random()*W;}
       x.globalAlpha=p.a;
       if(ok){const d=p.r*5;x.drawImage(img,p.x-d/2,p.y-d/2,d,d);}
