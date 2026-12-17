@@ -5,16 +5,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Aero Tools</title>
-<script>
-(function () {
-  try {
-    var q = new URLSearchParams(location.search).get('notrack');
-    if (q === '1') localStorage.setItem('ga_notrack', '1');
-    else if (q === '0') localStorage.removeItem('ga_notrack');
-    if (localStorage.getItem('ga_notrack') === '1') window['ga-disable-G-TYXN5DSX5K'] = true;
-  } catch (e) {}
-})();
-</script>
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-TYXN5DSX5K"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -65,6 +55,7 @@
     display: flex;
     flex-direction: column;
     height: 100vh;
+    height: 100dvh;
   }
 
   .topbar-wrap {
@@ -482,6 +473,7 @@
           <span class="tab-indicator" aria-hidden="true"></span>
           <button class="tab-btn active" onclick="switchTo('pnl', this)" id="tab-pnl">PNL Parser</button>
           <button class="tab-btn" onclick="switchTo('dashboard', this)" id="tab-dashboard">航線儀表板</button>
+          <button class="tab-btn" onclick="switchTo('metar', this)" id="tab-metar">航空氣象</button>
         </div>
         <div class="badge-online">Online</div>
       </div>
@@ -491,8 +483,9 @@
   <div class="content">
     <div class="frame-card">
       <div class="iframe-wrap">
-        <iframe id="frame-pnl" class="active"></iframe>
-        <iframe id="frame-dashboard"></iframe>
+        <iframe id="frame-pnl" class="active" title="PNL Parser"></iframe>
+        <iframe id="frame-dashboard" title="航線儀表板"></iframe>
+        <iframe id="frame-metar" title="航空氣象"></iframe>
       </div>
     </div>
   </div>
@@ -525,7 +518,9 @@
 </div>
 
 <script>
-const FRAMES = { 'frame-pnl': 'pnl.html', 'frame-dashboard': 'flight-analytics.html' };
+const FRAMES = { 'frame-pnl': 'pnl.html', 'frame-dashboard': 'flight-analytics.html', 'frame-metar': 'metar-scene.html?embed=1' };
+const LAZY = { 'frame-metar': true };    // 第一次點到分頁才載入，避免沒人看時也在連 GAS
+const SMART = { 'frame-metar': true };   // 會接收「啟用／停用」訊息的工具（切走時自行暫停動畫與輪詢）
 async function fileVer(url){
   try{
     const r = await fetch(url, { method:'HEAD', cache:'no-cache' });
@@ -533,20 +528,40 @@ async function fileVer(url){
     return v ? v.replace(/\W/g,'') : Date.now();
   }catch(e){ return Date.now(); }
 }
-Object.entries(FRAMES).forEach(async ([id, url]) => {
-  document.getElementById(id).src = url + '?v=' + await fileVer(url);
-});
+async function loadFrame(id){
+  const f = document.getElementById(id);
+  if (f.dataset.loaded) return;
+  f.dataset.loaded = '1';
+  const url = FRAMES[id];
+  f.src = url + (url.includes('?') ? '&' : '?') + 'v=' + await fileVer(url.split('?')[0]);
+}
+Object.keys(FRAMES).forEach(id => { if (!LAZY[id]) loadFrame(id); });
+document.querySelectorAll('iframe:not(.active)').forEach(f => { f.inert = true; });   // 沒被選中的分頁不進入鍵盤順序
+
+// 通知內嵌工具目前是否被選中（iframe 被設成透明，瀏覽器不會當成背景分頁）
+const MSG_ORIGIN = location.origin === 'null' ? '*' : location.origin;
+function notifyFrames(activeId){
+  Object.keys(SMART).forEach(id => {
+    const f = document.getElementById(id);
+    if (f.dataset.loaded && f.contentWindow) f.contentWindow.postMessage({ type: 'tool-active', active: id === activeId }, MSG_ORIGIN);
+  });
+}
+document.querySelectorAll('iframe').forEach(f => f.addEventListener('load', () => notifyFrames(document.querySelector('iframe.active').id)));
 
 const meta = {
   pnl:       { icon: 'PNL', name: 'PNL Parser',   sub: '旅客名單電報解析工具' },
-  dashboard: { icon: 'DATA', name: '航線儀表板',   sub: '月度航班統計視覺化報表' }
+  dashboard: { icon: 'DATA', name: '航線儀表板',   sub: '月度航班統計視覺化報表' },
+  metar:     { icon: 'WX',   name: '航空氣象',     sub: '四機場 METAR 即時天氣與風向' }
 };
 
 function switchTo(name, navEl) {
-  document.querySelectorAll('iframe').forEach(f => f.classList.remove('active'));
+  document.querySelectorAll('iframe').forEach(f => { f.classList.remove('active'); f.inert = true; });
   document.querySelectorAll('.tab-btn').forEach(t => t.classList.remove('active'));
   navEl.classList.add('active');
-  document.getElementById('frame-' + name).classList.add('active');
+  const fr = document.getElementById('frame-' + name);
+  fr.classList.add('active'); fr.inert = false;
+  if (LAZY['frame-' + name]) loadFrame('frame-' + name);
+  notifyFrames('frame-' + name);
   document.getElementById('tab-' + name).classList.add('active');
   document.getElementById('topbar-icon').textContent = meta[name].icon;
   document.getElementById('topbar-name').textContent = meta[name].name;
@@ -576,7 +591,7 @@ async function fbSubmit(){
   msgEl.textContent='送出中...'; msgEl.style.color='var(--text-3)';
   try{
     const res = await fetch(FEEDBACK_ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body:JSON.stringify({type,description:desc,contact,rating:fbRating||null,page:location.href})});
+      body:JSON.stringify({type,description:desc,contact,rating:fbRating||null,page:location.href.split('#')[0]+'#tab='+((document.querySelector('.tab-btn.active')||{}).id||'').replace('tab-','')})});
     if (!res.ok) throw new Error('status ' + res.status);
     msgEl.textContent='已送出，謝謝回報！'; msgEl.style.color='var(--green)';
     document.getElementById('fb-desc').value=''; document.getElementById('fb-contact').value='';
