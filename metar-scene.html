@@ -157,7 +157,7 @@ html.embed footer{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 <script src="metar-config.js"></script>
 <script>
 const CFG = window.METAR_CONFIG || {};                             // 設定檔 metar-config.js：換新版頁面時不用重填 API
-const API = CFG.API || '貼上你的 GAS /exec 網址';
+const API = CFG.API || 'https://script.google.com/macros/s/AKfycbw2nt_3kBe7CtRSq7YItqpalquu2rsvqP8f5TR6jUjSiu9IKvp7d3gzSIqncKZ6uKGL/exec';
 const EMBED = document.documentElement.classList.contains('embed');
 let embedHidden = false;                                            // 被首頁設為「未啟用」的分頁：iframe 本身不會被瀏覽器當成背景，要靠首頁通知
 const isHid = () => document.hidden || embedHidden;
