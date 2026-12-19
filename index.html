@@ -519,7 +519,7 @@
 
 <script>
 const FRAMES = { 'frame-pnl': 'pnl.html', 'frame-dashboard': 'flight-analytics.html', 'frame-metar': 'metar-scene.html?embed=1' };
-const LAZY = { 'frame-metar': true };    // 第一次點到分頁才載入，避免沒人看時也在連 GAS
+const LAZY = { 'frame-metar': true, 'frame-dashboard': true };    // 第一次點到分頁才載入：氣象頁避免沒人看時也在連 GAS；儀表板約 1MB，停在 PNL 時不必先下載
 const SMART = { 'frame-metar': true };   // 會接收「啟用／停用」訊息的工具（切走時自行暫停動畫與輪詢）
 async function fileVer(url){
   try{
